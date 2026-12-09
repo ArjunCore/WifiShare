@@ -1,0 +1,96 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WiFiShare</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--tx:#14161f;--mut:#667;--ac:#4f46e5;--bd:#e3e5ee}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1117;--card:#181b25;--tx:#eceef6;--mut:#99a;--ac:#818cf8;--bd:#2a2e3d}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+main{max-width:640px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.5rem;margin:8px 0 16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin-bottom:16px}
+#drop{border:2px dashed var(--ac);text-align:center;padding:32px 12px;cursor:pointer;border-radius:14px}
+#drop.over{background:rgba(79,70,229,.12)}
+#drop b{display:block;font-size:1.1rem;margin-bottom:4px}
+.mut{color:var(--mut);font-size:.85rem}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--bd)}
+.row:last-child{border:0}.row .n{flex:1;min-width:0;word-break:break-all}
+a.btn,button{background:var(--ac);color:#fff;border:0;border-radius:8px;padding:8px 12px;font-size:.9rem;text-decoration:none;cursor:pointer}
+button.del{background:transparent;color:var(--mut);border:1px solid var(--bd)}
+.bar{height:6px;background:var(--bd);border-radius:3px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;width:0;background:var(--ac);transition:width .1s}
+</style></head><body><main>
+<h1>📡 WiFiShare</h1>
+<div class="card"><div id="drop"><b>Tap to choose files, or drop them here</b><span class="mut">Sent instantly to every device on this network</span></div>
+<input id="pick" type="file" multiple hidden><div id="queue"></div></div>
+<div class="card"><b>Shared text / clipboard</b>
+<textarea id="txt" rows="3" placeholder="Paste a link, note or code to share…" style="width:100%;margin:10px 0;padding:10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font:inherit"></textarea>
+<button id="sendtxt">Share text</button><div id="notes" style="margin-top:8px"></div></div>
+<div class="card"><b>Shared files</b><div id="files" class="mut" style="margin-top:8px">Loading…</div></div>
+</main>
+<script>
+var $=function(i){return document.getElementById(i)};
+function fmt(b){var u=['B','KB','MB','GB','TB'],i=0;while(b>=1024&&i<4){b/=1024;i++}return b.toFixed(i?1:0)+' '+u[i]}
+var busy=0;
+function load(){
+  fetch('/api/files').then(function(r){return r.json()}).then(function(fs){
+    var box=$('files');box.textContent='';
+    if(!fs.length){box.textContent='No files yet.';return}
+    fs.forEach(function(f){
+      var row=document.createElement('div');row.className='row';
+      var n=document.createElement('div');n.className='n';n.textContent=f.name;
+      var s=document.createElement('div');s.className='mut';s.textContent=fmt(f.size);
+      var a=document.createElement('a');a.className='btn';a.textContent='Download';
+      a.href='/files/'+encodeURIComponent(f.name);a.setAttribute('download',f.name);
+      var d=document.createElement('button');d.className='del';d.textContent='✕';d.title='Delete';
+      d.onclick=function(){if(confirm('Delete '+f.name+'?'))fetch('/files/'+encodeURIComponent(f.name),{method:'DELETE'}).then(load)};
+      row.append(n,s,a,d);box.appendChild(row);
+    });
+  }).catch(function(){});
+}
+function send(file){
+  return new Promise(function(done){
+    var wrap=document.createElement('div');wrap.className='row';wrap.style.display='block';
+    var t=document.createElement('div');t.textContent=file.name+' — 0%';
+    var bar=document.createElement('div');bar.className='bar';var i=document.createElement('i');bar.appendChild(i);
+    wrap.append(t,bar);$('queue').appendChild(wrap);
+    var x=new XMLHttpRequest();x.open('POST','/api/upload');
+    x.setRequestHeader('x-filename',encodeURIComponent(file.name));
+    x.upload.onprogress=function(e){if(e.lengthComputable){var p=Math.round(e.loaded/e.total*100);i.style.width=p+'%';t.textContent=file.name+' — '+p+'%'}};
+    x.onload=function(){t.textContent=file.name+(x.status==200?' ✓ sent':' ✗ failed');setTimeout(function(){wrap.remove()},3000);load();done()};
+    x.onerror=function(){t.textContent=file.name+' ✗ failed';done()};
+    x.send(file);
+  });
+}
+function upload(list){busy++;var p=Promise.resolve();Array.prototype.forEach.call(list,function(f){p=p.then(function(){return send(f)})});p.then(function(){busy--})}
+$('drop').onclick=function(){$('pick').click()};
+$('pick').onchange=function(e){upload(e.target.files);e.target.value=''};
+['dragover','dragenter'].forEach(function(ev){$('drop').addEventListener(ev,function(e){e.preventDefault();$('drop').classList.add('over')})});
+['dragleave','drop'].forEach(function(ev){$('drop').addEventListener(ev,function(e){e.preventDefault();$('drop').classList.remove('over')})});
+$('drop').addEventListener('drop',function(e){upload(e.dataTransfer.files)});
+function copy(t){
+  if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(t);
+  var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';
+  document.body.appendChild(a);a.select();try{document.execCommand('copy')}catch(e){}a.remove();
+}
+var lastNotes='';
+function loadText(){
+  fetch('/api/text').then(function(r){return r.json()}).then(function(ns){
+    var k=JSON.stringify(ns);if(k===lastNotes)return;lastNotes=k;
+    var box=$('notes');box.textContent='';
+    ns.forEach(function(n){
+      var row=document.createElement('div');row.className='row';
+      var t=document.createElement('div');t.className='n';t.style.whiteSpace='pre-wrap';t.textContent=n.text;
+      var c=document.createElement('button');c.textContent='Copy';
+      c.onclick=function(){copy(n.text);c.textContent='Copied ✓';setTimeout(function(){c.textContent='Copy'},1500)};
+      var d=document.createElement('button');d.className='del';d.textContent='✕';
+      d.onclick=function(){fetch('/api/text/'+n.id,{method:'DELETE'}).then(function(){lastNotes='';loadText()})};
+      row.append(t,c,d);box.appendChild(row);
+    });
+  }).catch(function(){});
+}
+$('sendtxt').onclick=function(){
+  var v=$('txt').value.trim();if(!v)return;
+  fetch('/api/text',{method:'POST',body:JSON.stringify({text:v})}).then(function(){$('txt').value='';lastNotes='';loadText()});
+};
+load();loadText();setInterval(function(){if(!busy)load();loadText()},3000);
+</script></body></html>
